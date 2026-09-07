@@ -2,11 +2,29 @@
 
 ## Overview
 
-TODO: Describe this project.
+A small, self-hosted YouTube downloader with a browser interface. Paste a video URL and choose whether to download the best available audio as MP3 or the best available video with audio.
 
 ## Getting Started
 
-TODO: Add setup instructions.
+### Prerequisites
+
+- Docker
+
+### Build
+
+```bash
+docker build -t yt-dl .
+```
+
+### Run
+
+```bash
+docker run --rm -p 8080:8080 yt-dl
+```
+
+Open [http://localhost:8080](http://localhost:8080) in a browser, paste a YouTube URL, then select **Download MP3** or **Download Video**.
+
+Downloads are prepared on the server before they are sent to your browser. Large videos and higher-quality formats can take several minutes, depending on the source video and your network connection.
 
 ## AI Workflow
 
