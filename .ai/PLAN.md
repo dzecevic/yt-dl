@@ -2,119 +2,136 @@
 
 Status: **ready_for_implement**
 
-Goal: implement a containerised YouTube downloader web app per `ROADMAP.md`.
+Goal: implement Priority 2 of `ROADMAP.md` — single-video-only downloads from playlist links, correctly-named output files, and a live progress bar in the browser UI.
 
 ## Scope
 
-- Single Docker container running a FastAPI server (Python 3.12-slim + ffmpeg + yt-dlp).
-- Minimal browser UI: one URL text field + **Download MP3** and **Download Video** buttons.
-- MP3 download: yt-dlp extracts best audio, ffmpeg re-encodes to MP3 at highest quality (`-q:a 0`), file streamed back to browser.
-- Video download: yt-dlp fetches `bestvideo+bestaudio`, merges to MP4 via ffmpeg, file streamed back to browser.
-- Invalid/empty URL returns a JSON error; the UI displays it without crashing.
-- No persistent storage — temp dir per request, cleaned up after response.
+- **T-003 — Single video from playlist links + correct filenames** (no architecture change; still one synchronous `POST /download` request/response):
+  - Pass yt-dlp's `noplaylist: True` so a playlist URL or a `watch?v=...&list=...` URL only ever downloads the one referenced video.
+  - Add a `sanitize_filename(title, fallback_id)` helper: strip characters outside letters (any language)/digits/spaces/`- _ . ( ) , '`, collapse resulting whitespace, trim, and fall back to the video id if nothing usable remains.
+  - Extract `title`/`id` from yt-dlp's result info dict and pass the sanitized name explicitly as `FileResponse(..., filename=...)`, decoupled from whatever yt-dlp happens to name the file on disk.
+  - Fix the real UUID-looking-filename bug: `response.blob()` in the frontend JS strips the `Content-Disposition` header, so `link.download = ''` makes the browser invent a blob-id-like name. Read the filename from the `Content-Disposition` response header in JS and set `link.download` to it explicitly (fallback to a generic name only if the header is somehow missing).
+- **T-004 — Background job + live progress bar** (architecture change, builds on T-003):
+  - Split `POST /download` into three endpoints:
+    - `POST /download` — validates the URL, creates an in-memory job record (`job_id = uuid4()`, status `pending`), schedules the actual yt-dlp run on a background thread (`asyncio.get_running_loop().run_in_executor`), and returns `{"job_id": ...}` immediately (no file streaming here anymore).
+    - `GET /progress/{job_id}` — returns the job's current `{status, percent, speed, downloaded_bytes, total_bytes, filename, error}` from the in-memory store. `status` is one of `downloading`, `finished`, `error`.
+    - `GET /download/{job_id}/file` — once `status == finished`, streams the prepared file via `FileResponse` (reusing T-003's sanitized filename) with `BackgroundTask` cleanup of the job's temp dir and job record; returns 409/404 if called before completion or after cleanup.
+  - Progress capture: a yt-dlp `progress_hooks` callback updates the job's dict on each tick using `downloaded_bytes`, `total_bytes` (or `total_bytes_estimate`), `speed`, and computed percent; a `postprocessor_hooks` callback (or the `finished` hook state) marks the job `finished` once the final file is ready.
+  - Job store: a plain in-memory `dict[str, JobState]` guarded by a `threading.Lock` (single-process app, matches "no persistent storage" constraint). Entries are removed after the file is served, and a periodic/best-effort cleanup drops stale jobs (e.g. no progress endpoint hit within N minutes) so a browser tab closed mid-download doesn't leak a temp dir forever.
+  - Frontend JS rework:
+    - `downloadFile(mode)` now: POSTs to `/download` to obtain `job_id`, shows the progress bar area, then polls `GET /progress/{job_id}` every 500ms.
+    - On each poll: update a `<progress>` bar (or styled div) with percent, and a text line with speed (human-readable, e.g. `1.2 MB/s`) and `downloaded / total` size (human-readable bytes).
+    - On `status == finished`: stop polling, fetch `GET /download/{job_id}/file`, read filename from `Content-Disposition` (per T-003's fix), trigger the save via the existing blob+anchor pattern, then hide the progress bar and clear status text.
+    - On `status == error`: stop polling, show the error message in the existing `#status` div, hide the progress bar.
+  - HTML/CSS: add a progress bar element (native `<progress>` plus a small text line for speed/size) directly below the two buttons, hidden by default, shown only while a job is active.
 
 ## Acceptance Criteria
 
-- `docker build -t yt-dl .` exits 0.
-- `docker run --rm -p 8080:8080 yt-dl` starts the server and `curl http://localhost:8080/` returns 200.
-- A valid YouTube URL + MP3 button delivers a `.mp3` file to the browser.
-- A valid YouTube URL + Video button delivers a `.mp4` file to the browser.
-- An empty URL or garbage URL returns an error visible in the UI.
+(from `ROADMAP.md` Priority 2)
+
+- Pasting a playlist URL (or a watch URL with a `list=` param) and clicking MP3 or Video downloads only that one video, never the rest of the playlist.
+- Starting a download shows a progress bar below the buttons that updates with percentage, speed, and downloaded/total size while the server is processing.
+- When the download finishes, the file is automatically delivered to the browser (save dialog) without an extra click.
+- The saved file's name matches the video's title (emoji/icons/symbols removed, normal characters kept) instead of a UUID or other opaque id, and still ends in the correct extension.
+- If the download fails server-side, the UI shows a clear error in place of the progress bar (no server crash, no stuck spinner).
 
 ## Implementation Phases
 
-### Phase 1 — T-001: FastAPI backend + HTML/JS frontend
+### Phase 1 — T-003: Single video from playlists + correct filenames
 
-**Files to create:**
-- `app.py` — entire server + inline HTML
-- `requirements.txt`
+**Files to change:**
+- `app.py`
+- `README.md` (document: playlist links only download the referenced video; filenames follow the video title with icons/emoji stripped)
 
-**`app.py` structure:**
+**Changes in `app.py`:**
+1. Add `ydl_opts["noplaylist"] = True` for both `mp3` and `video` modes.
+2. Add a module-level helper:
+   ```python
+   import re
 
-1. **HTML constant** (`HTML`) — inline single-page UI:
-   - Text input for URL, placeholder "Paste YouTube URL…"
-   - Two buttons: `Download MP3` / `Download Video`
-   - Status `<div>` for errors/progress text
-   - JS `downloadFile(mode)`:
-     - Reads URL from input, validates non-empty client-side
-     - `fetch('/download', { method:'POST', body: FormData{url, mode} })`
-     - On success (content-type not application/json): creates object URL → `<a download>` click → revoke URL
-     - On error or JSON response: parse JSON and show `.message` in status div
+   _FILENAME_ALLOWED = re.compile(r"[^\w\s.,'()\-]", re.UNICODE)
+   _WHITESPACE = re.compile(r"\s+")
 
-2. **FastAPI app** (`app`):
-   - `GET /` — returns `HTMLResponse(HTML)`
-   - `POST /download` — `url: str = Form(...)`, `mode: Literal["mp3","video"] = Form(...)`
-     - Validate URL non-empty and starts with `http`; if not, raise `HTTPException(400)`
-     - Create `tempfile.TemporaryDirectory()`
-     - Build `ydl_opts`:
-       - MP3: `format='bestaudio/best'`, postprocessor `FFmpegExtractAudio` with `preferredcodec='mp3'`, `preferredquality='0'`
-       - Video: `format='bestvideo+bestaudio/best'`, `merge_output_format='mp4'`
-       - `outtmpl=tmpdir/%(title)s.%(ext)s`
-     - Run `yt_dlp.YoutubeDL(ydl_opts).download([url])` inside `asyncio.get_event_loop().run_in_executor(None, ...)` to avoid blocking the event loop
-     - Find the downloaded file in tmpdir (glob the single file present)
-     - Return `FileResponse(path, filename=..., background=BackgroundTask(cleanup_tmpdir))` — cleanup runs after response is sent
-     - Wrap yt-dlp call in try/except; on any exception raise `HTTPException(500, detail=str(e))`
-
-3. **`requirements.txt`**:
+   def sanitize_filename(title: str, fallback_id: str) -> str:
+       cleaned = _FILENAME_ALLOWED.sub("", title or "")
+       cleaned = _WHITESPACE.sub(" ", cleaned).strip()
+       return cleaned or fallback_id
    ```
-   fastapi>=0.111.0
-   uvicorn[standard]>=0.29.0
-   yt-dlp>=2024.4.9
-   python-multipart>=0.0.9
+   (`\w` under `re.UNICODE`, the Python 3 default, matches any-language letters/digits/underscore, so non-Latin titles are preserved; emoji/symbols/pictographs fall outside `\w`, whitespace, and the explicit punctuation set and are dropped.)
+3. In `fetch_media`, call `downloader.extract_info(url, download=True)` (instead of `.download([url])`) to get the info dict back; read `info.get("title")` and `info.get("id")`, compute `display_name = sanitize_filename(title, id) + Path(media_path).suffix`.
+4. Pass `filename=display_name` to the existing `FileResponse(...)` call instead of `media_path.name`.
+5. In the frontend `<script>`, change the success branch of `downloadFile`:
+   ```js
+   const disposition = response.headers.get('content-disposition') || '';
+   const match = /filename\*?=(?:UTF-8''|")?([^\";]+)/i.exec(disposition);
+   const filename = match ? decodeURIComponent(match[1].replace(/"/g, '')) : 'download';
+   ...
+   link.download = filename;
    ```
+   Keep the rest of the blob/anchor logic unchanged.
 
-**Key decisions:**
-- Inline HTML keeps the project a two-file app (plus Dockerfile) — no template engine, no static asset serving needed.
-- `run_in_executor` keeps uvicorn's event loop unblocked while yt-dlp runs (which can take 30–120 s).
-- `FileResponse` with `BackgroundTask` cleanup is the standard FastAPI pattern for temp file responses.
-- yt-dlp is called via its Python API (not subprocess) to avoid shell escaping issues with URLs.
+**Validation:**
+- `python -m py_compile app.py`
+- Unit-style check (via a small mocked test or manual `python -c`) that `sanitize_filename("Song 🔥 Title ✨ (Live)", "abc123") == "Song  Title  (Live)"` collapsed to single spaces → `"Song Title (Live)"`, and `sanitize_filename("🔥🔥🔥", "abc123") == "abc123"`.
+- Manual/live check: paste a `watch?v=...&list=...` URL and confirm only the single video downloads; confirm the saved filename in the browser matches the (emoji-stripped) video title, not a UUID.
 
----
+### Phase 2 — T-004: Background job + live progress bar
 
-### Phase 2 — T-002: Dockerfile + README
+**Files to change:**
+- `app.py`
+- `README.md` (document the new `/download`, `/progress/{job_id}`, `/download/{job_id}/file` flow and the progress bar UI; note job state is in-memory/non-persistent)
 
-**Files to create/update:**
-- `Dockerfile`
-- `README.md` (update with build/run instructions)
+**Backend changes in `app.py`:**
+1. Add a `JobState` structure (dataclass or `TypedDict`) with fields: `status` (`"downloading" | "finished" | "error"`), `percent`, `speed`, `downloaded_bytes`, `total_bytes`, `temp_dir`, `file_path`, `filename`, `error_message`, `mode`, `created_at`.
+2. Add a module-level `_jobs: dict[str, JobState]` and `_jobs_lock = threading.Lock()`.
+3. `POST /download` (`url`, `mode` form fields, same validation as today):
+   - Validate URL as today (raise `HTTPException(400)` on invalid/empty).
+   - Create `job_id = str(uuid4())`, create the temp dir, seed a `JobState(status="downloading", ...)` in `_jobs` under the lock.
+   - Define a `progress_hook(d)` closure that, under the lock, updates the job's `percent`/`speed`/`downloaded_bytes`/`total_bytes` from `d["status"]`, `d.get("downloaded_bytes")`, `d.get("total_bytes") or d.get("total_bytes_estimate")`, `d.get("speed")`; on `d["status"] == "error"` marks the job `error`.
+   - Build `ydl_opts` same as T-003 (`noplaylist: True`, plus `progress_hooks: [progress_hook]`).
+   - Define `run_job()` that calls `extract_info(url, download=True)`, computes `display_name` via `sanitize_filename` (from T-003), locates the produced file, and updates the job to `status="finished"` with `file_path`/`filename` set; wraps in try/except to set `status="error"`/`error_message` on failure, and cleans up the temp dir on error (not on success — success cleanup happens after the file is served).
+   - Schedule `run_job` via `asyncio.get_running_loop().run_in_executor(None, run_job)` **without awaiting it** (fire-and-forget task kept referenced, e.g. appended to a module-level `set` of pending futures to avoid GC warnings).
+   - Return `JSONResponse({"job_id": job_id})`.
+4. `GET /progress/{job_id}`:
+   - Look up the job under the lock; 404 (JSON error) if unknown.
+   - Return `{"status", "percent", "speed", "downloaded_bytes", "total_bytes", "error"}` (omit file path from the response).
+5. `GET /download/{job_id}/file`:
+   - Look up the job; 404 if unknown, 409 (JSON error) if not yet `finished`.
+   - Return `FileResponse(job.file_path, filename=job.filename, background=BackgroundTask(cleanup_job, job_id))` where `cleanup_job` removes the temp dir and pops the job from `_jobs` under the lock.
+6. Best-effort stale-job sweep: a small helper (called opportunistically, e.g. at the top of `POST /download`) that drops any job older than a fixed TTL (e.g. 30 minutes) whose temp dir hasn't been claimed, cleaning up its temp dir — keeps the in-memory store from growing unbounded if a browser tab is closed mid-download. No background scheduler/thread is introduced solely for this; it piggybacks on request handling to keep the app dependency-free.
 
-**`Dockerfile`**:
-```dockerfile
-FROM python:3.12-slim
+**Frontend changes (inline `HTML`/JS in `app.py`):**
+1. Add markup below the buttons:
+   ```html
+   <div id="progress-wrap" hidden>
+     <progress id="progress-bar" max="100" value="0"></progress>
+     <div id="progress-text"></div>
+   </div>
+   ```
+2. Rework `downloadFile(mode)`:
+   - POST to `/download`, parse `{job_id}` (existing error handling for non-2xx/JSON stays the same shape as today).
+   - Show `#progress-wrap`, start `setInterval` polling `GET /progress/{job_id}` every 500ms.
+   - On each tick: update `#progress-bar.value` from `percent`; update `#progress-text` with a human-readable line, e.g. `formatSpeed(speed) + ' · ' + formatBytes(downloaded_bytes) + ' / ' + formatBytes(total_bytes)`.
+   - Add small `formatBytes(n)` / `formatSpeed(n)` helpers (KB/MB/GB, `/s` suffix), handling `null`/unknown total gracefully (e.g. show downloaded size only if total is unknown).
+   - On `status === 'finished'`: `clearInterval`, fetch `GET /download/{job_id}/file`, apply the same `Content-Disposition`-based filename logic from T-003, trigger the blob/anchor save, then hide `#progress-wrap` and reset text/bar.
+   - On `status === 'error'`: `clearInterval`, hide `#progress-wrap`, show `error` (or a generic message) in `#status`.
+   - Guard against overlapping downloads from double-clicks (e.g. disable buttons while a job is active, re-enable on finish/error).
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+**Validation:**
+- `python -m py_compile app.py`
+- Manual/live check via `docker run` (or local uvicorn): start an MP3 download, observe the progress bar advancing with percent/speed/size, confirm the file auto-downloads on completion with the correct sanitized title-based filename; repeat for Video mode.
+- Manual check: trigger a server-side failure path (e.g. malformed-but-http-prefixed URL) and confirm the progress bar disappears and the existing `#status` error text appears instead, with no server crash.
+- Manual check: confirm a playlist URL still only fetches the single video (retained from T-003) end-to-end through the new job flow.
 
-WORKDIR /app
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY app.py .
-
-EXPOSE 8080
-
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]
-```
-
-**`README.md`** must document:
-- Prerequisites: Docker
-- Build: `docker build -t yt-dl .`
-- Run: `docker run --rm -p 8080:8080 yt-dl`
-- Usage: open `http://localhost:8080` in a browser
-- Note on video size / download time expectations
-
-## Validation
+## Validation (both phases)
 
 ```bash
-# Build
+python -m py_compile app.py
 docker build -t yt-dl .
-
-# Smoke test — server starts and home page returns 200
 docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl
 sleep 3
 curl -sf http://localhost:8080/ | grep -q "Download MP3"
 docker stop yt-dl-test
 ```
 
-No unit-test framework is introduced; the app is small enough that the docker smoke test is the validation gate. The reviewer will perform a live download test.
+Live download checks (MP3, Video, playlist-link-single-video, progress bar behavior, filename correctness, error path) are performed manually/by the reviewer against a real YouTube URL, consistent with how T-001/T-002 were validated — no new automated test framework is introduced.

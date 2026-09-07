@@ -2,6 +2,17 @@
 
 Append-only role handoff log. Each role adds one entry when its step is complete.
 
+### T-003,T-004 — plan — 2026-09-07T10:14:33Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Wrote Priority 2 implementation plan: T-003 (noplaylist option, title-based sanitized filenames, fix for the UUID-looking download name caused by `response.blob()` dropping `Content-Disposition`) and T-004 (job-based `/download` + `/progress/{job_id}` + `/download/{job_id}/file` with an in-memory job store and yt-dlp `progress_hooks`, plus a polling-driven progress bar UI); both tasks moved to ready_for_implement |
+| Files Changed | ROADMAP.md, .ai/PLAN.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Next Role | implement |
+
+---
+
 ### T-001,T-002 — plan — 2026-09-05T00:00:00Z
 
 | Field | Value |
@@ -86,6 +97,45 @@ Append-only role handoff log. Each role adds one entry when its step is complete
 | Summary | Squashed the reviewed container and documentation changes into the task commit. |
 | Files Changed | Dockerfile, README.md, .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
 | Validation | Reviewer Docker smoke test and live MP3/video download verification passed; `git diff --check` passed |
+| Commit | Created by this handoff's task commit |
+| Next Role | none |
+
+---
+
+### T-003 — implement — 2026-09-07T11:27:56Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Limited playlist-context links to their referenced video and delivered sanitized title-based download filenames. |
+| Files Changed | app.py, README.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | `python3 -m py_compile app.py` passed (`python` is unavailable); mocked container route check for `noplaylist=True` and `Song Title (Live).mp3` passed; `docker build -t yt-dl .`, container homepage smoke test, and `git diff --check` passed |
+| Commit | Pending reviewer approval |
+| Next Role | review |
+
+---
+
+### T-003 — review — 2026-09-07T12:45:00Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Reviewed `noplaylist`/filename-sanitization changes against `.ai/PLAN.md`; re-ran `py_compile`, unit-checked `sanitize_filename`, and ran a live end-to-end playlist-link MP3 download plus a plain video download through the built Docker image against real YouTube URLs — all passed. |
+| Files Changed | .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Verdict | PASS |
+| Blocking Findings | none |
+| Next Role | implement |
+
+---
+
+### T-003 — implement — 2026-09-07T12:48:26Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Squashed the reviewed playlist-safe, title-based download changes into the task commit. |
+| Files Changed | app.py, README.md, ROADMAP.md, .ai/PLAN.md, .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | Reviewer verification passed; `git diff --check` passed |
 | Commit | Created by this handoff's task commit |
 | Next Role | none |
 

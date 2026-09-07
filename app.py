@@ -1,6 +1,7 @@
 """FastAPI application serving a small YouTube download interface."""
 
 import asyncio
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -11,6 +12,10 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.background import BackgroundTask
+
+
+_FILENAME_ALLOWED = re.compile(r"[^\w\s.,'()\-]", re.UNICODE)
+_WHITESPACE = re.compile(r"\s+")
 
 
 HTML = """<!doctype html>
@@ -59,11 +64,14 @@ HTML = """<!doctype html>
             throw new Error(error.message || 'The download could not be prepared.');
           }
 
+          const disposition = response.headers.get('content-disposition') || '';
+          const match = /filename\\*?=(?:UTF-8''|")?([^";]+)/i.exec(disposition);
+          const filename = match ? decodeURIComponent(match[1].replace(/"/g, '')) : 'download';
           const blob = await response.blob();
           const objectUrl = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = objectUrl;
-          link.download = '';
+          link.download = filename;
           document.body.appendChild(link);
           link.click();
           link.remove();
@@ -79,6 +87,13 @@ HTML = """<!doctype html>
 """
 
 app = FastAPI()
+
+
+def sanitize_filename(title: str, fallback_id: str) -> str:
+    """Return a safe, human-readable download filename stem."""
+    cleaned = _FILENAME_ALLOWED.sub("", title or "")
+    cleaned = _WHITESPACE.sub(" ", cleaned).strip()
+    return cleaned or fallback_id
 
 
 def cleanup_tmpdir(path: str) -> None:
@@ -115,7 +130,7 @@ async def download(
 
     temp_dir = tempfile.mkdtemp(prefix="youtube-download-")
     output_template = str(Path(temp_dir) / "%(title)s.%(ext)s")
-    ydl_opts: dict[str, object] = {"outtmpl": output_template}
+    ydl_opts: dict[str, object] = {"outtmpl": output_template, "noplaylist": True}
     if mode == "mp3":
         ydl_opts.update(
             {
@@ -132,22 +147,25 @@ async def download(
     else:
         ydl_opts.update({"format": "bestvideo+bestaudio/best", "merge_output_format": "mp4"})
 
-    def fetch_media() -> None:
+    def fetch_media() -> dict[str, object]:
         with yt_dlp.YoutubeDL(ydl_opts) as downloader:
-            downloader.download([url])
+            return downloader.extract_info(url, download=True)
 
     try:
-        await asyncio.get_running_loop().run_in_executor(None, fetch_media)
+        info = await asyncio.get_running_loop().run_in_executor(None, fetch_media)
         downloads = [path for path in Path(temp_dir).iterdir() if path.is_file()]
         if len(downloads) != 1:
             raise RuntimeError("The downloaded file could not be identified.")
         media_path = downloads[0]
+        title = str(info.get("title") or "")
+        video_id = str(info.get("id") or "download")
+        display_name = sanitize_filename(title, video_id) + media_path.suffix
     except Exception as exc:
         cleanup_tmpdir(temp_dir)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return FileResponse(
         media_path,
-        filename=media_path.name,
+        filename=display_name,
         background=BackgroundTask(cleanup_tmpdir, temp_dir),
     )
