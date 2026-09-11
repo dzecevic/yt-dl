@@ -278,6 +278,45 @@ Append-only role handoff log. Each role adds one entry when its step is complete
 
 ---
 
+### T-007 — implement — 2026-09-11T13:43:53Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Added a capped-720p video download mode and browser button while preserving the shared download lifecycle. |
+| Files Changed | app.py, README.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | `python3 -m py_compile app.py`, `docker build -t yt-dl .`, homepage button check, and a live `video720` MP4 job passed; the delivered video was 640x360, confirming the cap and lower-quality fallback path. |
+| Commit | Pending reviewer approval |
+| Next Role | review |
+
+---
+
+### T-007 — implement — 2026-09-11T14:28:37Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Squashed the reviewed 720p video download option into the task commit. |
+| Files Changed | app.py, README.md, .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | Reviewer verification passed; `git diff --check` passed. |
+| Commit | Created by this handoff's task commit |
+| Next Role | none |
+
+---
+
+### T-007 — review — 2026-09-11T14:27:56Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Reviewed and verified the 720p video mode: rebuilt the Docker image, proved the format-selector cap+fallback correct against yt-dlp's real selection engine with synthetic 720p/sub-720p format sets (since real sources reachable in this environment currently top out at 360p due to YouTube's SABR rollout), and drove live video720/MP3/Video/playlist/error-path jobs through the container — all passed. |
+| Files Changed | .ai/TASKS.md, .ai/REVIEW.md, .ai/HANDOFF.md |
+| Verdict | PASS |
+| Blocking Findings | none |
+| Next Role | implement |
+
+---
+
 ### T-006 — review — 2026-09-11T13:41:31Z
 
 | Field | Value |

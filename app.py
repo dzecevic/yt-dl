@@ -47,6 +47,7 @@ HTML = """<!doctype html>
       <div>
         <button type="button" onclick="downloadFile('mp3')">Download MP3</button>
         <button type="button" onclick="downloadFile('video')">Download Video</button>
+        <button type="button" onclick="downloadFile('video720')">Download Video 720p</button>
       </div>
       <div id="progress-wrap" hidden>
         <progress id="progress-bar" max="100" value="0"></progress>
@@ -213,7 +214,7 @@ class JobState:
     file_path: str | None = None
     filename: str | None = None
     error_message: str | None = None
-    mode: Literal["mp3", "video"] = "mp3"
+    mode: Literal["mp3", "video", "video720"] = "mp3"
     created_at: float = 0
 
 
@@ -277,7 +278,7 @@ async def home() -> str:
 
 @app.post("/download")
 async def download(
-    url: str = Form(...), mode: Literal["mp3", "video"] = Form(...)
+    url: str = Form(...), mode: Literal["mp3", "video", "video720"] = Form(...)
 ) -> JSONResponse:
     """Start a download job and return its identifier immediately."""
     if not url.strip() or not url.lower().startswith("http"):
@@ -335,6 +336,13 @@ async def download(
                         "preferredquality": "0",
                     }
                 ],
+            }
+        )
+    elif mode == "video720":
+        ydl_opts.update(
+            {
+                "format": "bestvideo[height<=720]+bestaudio/best[height<=720]",
+                "merge_output_format": "mp4",
             }
         )
     else:
