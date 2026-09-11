@@ -2,6 +2,91 @@
 
 Status: **ready_for_implement**
 
+Goal: implement Priority 3 of `ROADMAP.md` — fix downloads failing with a false `This video is not available` error caused by yt-dlp having no JavaScript runtime available in the container.
+
+## Scope (Priority 3)
+
+- **T-005 — Install Deno as yt-dlp's JS runtime**:
+  - Add Deno (a single static binary, yt-dlp's documented lightweight JS runtime) to the `Dockerfile` so it's on `PATH` at container run time.
+  - Point yt-dlp at it explicitly via `ydl_opts` (rather than relying on autodetection) so behavior doesn't silently regress if `deno` ever isn't found on `PATH`.
+  - Allow yt-dlp to retrieve its official GitHub-hosted EJS challenge-solver scripts when current YouTube extraction requires them.
+  - Verify server logs stop showing `WARNING: ... No supported JavaScript runtime could be found` during a normal download, and that a video URL exhibiting the `This video is not available` failure now succeeds.
+  - Document the new build-time/runtime dependency and its purpose in `README.md`.
+
+## Acceptance Criteria
+
+(from `ROADMAP.md` Priority 3)
+
+- `docker build` still completes without errors after adding Deno.
+- Re-running a download of a video URL that previously failed with `This video is not available` (due to the missing JS runtime) succeeds and delivers the file.
+- Server logs no longer show `No supported JavaScript runtime could be found` during a normal MP3 or Video download.
+- Existing Priority 1/2 behavior (single-video-from-playlist, progress bar, filename sanitization) is unaffected.
+
+## Implementation Phases
+
+### Phase 1 — T-005: Add Deno and wire it into yt-dlp
+
+**Files to change:**
+- `Dockerfile`
+- `app.py`
+- `README.md` (document the Deno dependency and why it's needed)
+
+**Changes in `Dockerfile`:**
+1. Install Deno in the build stage. Simplest reliable path for a `python:3.12-slim` (Debian) base without adding curl/unzip as extra layers if avoidable — use the official install script, which only needs `curl` and `unzip`:
+   ```dockerfile
+   RUN apt-get update \
+       && apt-get install -y --no-install-recommends ffmpeg curl unzip \
+       && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
+       && rm -rf /var/lib/apt/lists/*
+   ```
+   This places the `deno` binary at `/usr/local/bin/deno`, already on `PATH` for subsequent `RUN`/`CMD` layers and for the app at runtime.
+2. Keep the rest of the Dockerfile (`WORKDIR`, `COPY requirements.txt`, `pip install`, `COPY app.py`, `EXPOSE`, `CMD`) unchanged.
+
+**Changes in `app.py`:**
+1. In the shared `ydl_opts` construction (around line 317, alongside `outtmpl`/`noplaylist`/`progress_hooks`), explicitly point yt-dlp at the installed runtime instead of relying purely on `PATH` autodetection, so a missing/misconfigured binary fails loudly rather than silently degrading:
+   ```python
+   ydl_opts: dict[str, object] = {
+       "outtmpl": output_template,
+       "noplaylist": True,
+       "progress_hooks": [progress_hook],
+       "js_runtimes": {"deno": {"path": shutil.which("deno") or "deno"}},
+       "remote_components": ["ejs:github"],
+   }
+   ```
+   (Exact option name/shape to be confirmed against the installed yt-dlp version's `--js-runtimes` support at implementation time — yt-dlp exposes this as a CLI flag `--js-runtimes RUNTIME[:PATH]`; the implementer should check `yt_dlp.YoutubeDL` / `yt_dlp.options` for the corresponding `ydl_opts` key in the pinned `yt-dlp` version and use that key, falling back to relying on autodetection via `PATH` only if no explicit option key exists in that version, in which case the Dockerfile's `PATH` install alone satisfies the requirement.)
+2. Add `remote_components: ["ejs:github"]` to allow the EJS scripts needed by current yt-dlp releases to be fetched from the official yt-dlp GitHub repository.
+3. Add `import shutil` if not already imported and used only for this lookup.
+
+**Validation:**
+- `python -m py_compile app.py`
+- `docker build -t yt-dl .` — must exit 0.
+- `docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl`, then `docker exec yt-dl-test deno --version` to confirm the binary is present and runnable in the final image.
+- Live check: paste the video URL that previously failed (`https://www.youtube.com/watch?v=7MrdyaSlOfI`, without playlist params) through the running container for MP3 or Video mode, and confirm it downloads successfully instead of failing with `This video is not available`.
+- Inspect `docker logs yt-dl-test` during that download and confirm the `No supported JavaScript runtime could be found` warning is no longer present.
+- Regression spot-check: re-run one playlist-link download (`&list=...`) and confirm only the single video downloads, progress bar still updates, and the delivered filename still matches the sanitized video title (Priority 1/2 behavior unaffected).
+- `docker stop yt-dl-test`
+
+**Documentation update (`README.md`):**
+- Add a short note under "Getting Started" / near the Build section stating that the image installs Deno and permits official GitHub-hosted EJS challenge-solver retrieval so yt-dlp can perform JS-based signature/PO-token deciphering required by current YouTube extraction, and that GitHub access is needed for downloads requiring those scripts.
+
+## Validation (Priority 3)
+
+```bash
+python -m py_compile app.py
+docker build -t yt-dl .
+docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl
+sleep 3
+docker exec yt-dl-test deno --version
+curl -sf http://localhost:8080/ | grep -q "Download MP3"
+docker stop yt-dl-test
+```
+
+Live download checks (previously-failing video URL now succeeds, log warning gone, playlist-link/progress-bar/filename regressions) are performed manually/by the reviewer against real YouTube URLs, consistent with how prior tasks were validated — no new automated test framework is introduced.
+
+---
+
+# Previous Plan (Priority 2 — completed, kept for reference)
+
 Goal: implement Priority 2 of `ROADMAP.md` — single-video-only downloads from playlist links, correctly-named output files, and a live progress bar in the browser UI.
 
 ## Scope

@@ -58,3 +58,24 @@ Objective: single-video-only downloads from playlist links, plus live download p
 - Playlist batch downloads (downloading every video in a playlist in one action).
 - User accounts / history.
 - Persisting job/progress state across server restarts.
+
+## Priority 3
+
+Objective: fix downloads failing due to yt-dlp's missing JavaScript runtime.
+
+- Bug: some videos fail with `ERROR: [youtube] <id>: This video is not available`, preceded by `WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default...`. yt-dlp falls back to an alternate player client (e.g. `visionos`) when it can't run JS-based signature/PO-token deciphering, and that fallback path incorrectly reports some videos as unavailable.
+- Root cause: the Docker image installs no JS runtime, so yt-dlp can't perform the JS-dependent extraction steps modern YouTube extraction increasingly requires.
+- Fix: install Deno (yt-dlp's documented lightweight JS runtime) in the `Dockerfile`, configure yt-dlp (via `ydl_opts` and/or a `--js-runtimes` equivalent) to use it, and allow retrieval of the official GitHub-hosted EJS challenge-solver scripts required by current yt-dlp releases, so normal extraction succeeds without falling back to a degraded client.
+- Confirm the `WARNING: No supported JavaScript runtime could be found` message no longer appears in server logs during a download.
+
+## Acceptance Criteria (Priority 3)
+
+- `docker build` still completes without errors after adding Deno.
+- Re-running a download of a video URL that previously failed with `This video is not available` (due to the missing JS runtime) succeeds and delivers the file.
+- Server logs no longer show `No supported JavaScript runtime could be found` during a normal MP3 or Video download.
+- Existing Priority 1/2 behavior (single-video-from-playlist, progress bar, filename sanitization) is unaffected.
+
+## Out of Scope
+
+- Fixing videos that are genuinely unavailable (age-restricted with no workaround, region-blocked, deleted, private) — this priority only addresses the missing-JS-runtime-induced false negative.
+- General yt-dlp version upgrade policy beyond what's needed to pair with the new JS runtime.

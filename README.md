@@ -16,6 +16,14 @@ A small, self-hosted YouTube downloader with a browser interface. Paste a video 
 docker build -t yt-dl .
 ```
 
+The image installs Deno as yt-dlp's JavaScript runtime. The application also
+allows yt-dlp to fetch its EJS challenge-solver scripts from the official
+yt-dlp GitHub repository when required. Together, these let yt-dlp perform the
+JavaScript-based signature and PO-token deciphering required by current YouTube
+extraction, avoiding false "This video is not available" failures for some
+videos. The container must be able to reach GitHub during downloads that need
+those scripts.
+
 ### Run
 
 ```bash

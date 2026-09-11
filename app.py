@@ -318,6 +318,9 @@ async def download(
         "outtmpl": output_template,
         "noplaylist": True,
         "progress_hooks": [progress_hook],
+        "js_runtimes": {"deno": {"path": shutil.which("deno") or "deno"}},
+        # Current YouTube extraction may need yt-dlp's official EJS solver scripts.
+        "remote_components": ["ejs:github"],
     }
     if mode == "mp3":
         ydl_opts.update(

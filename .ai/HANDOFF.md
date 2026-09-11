@@ -179,3 +179,53 @@ Append-only role handoff log. Each role adds one entry when its step is complete
 | Next Role | none |
 
 ---
+
+### T-005 — plan — 2026-09-11T12:45:39Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Planned Priority 3 fix for downloads failing with a false "This video is not available" error caused by yt-dlp having no JS runtime in the container: install Deno in the Dockerfile and point yt-dlp's `ydl_opts` at it explicitly, plus a README note on the new dependency. |
+| Files Changed | ROADMAP.md, .ai/PLAN.md, .ai/TASKS.md |
+| Next Role | implement |
+
+---
+
+### T-005 — implement — 2026-09-11T12:53:11Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Installed Deno, explicitly configured yt-dlp to use it, and enabled official GitHub EJS challenge-solver retrieval so the previously failing YouTube URL downloads successfully. |
+| Files Changed | Dockerfile, app.py, README.md, ROADMAP.md, .ai/PLAN.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | `python3 -m py_compile app.py`, `docker build -t yt-dl .`, Deno/EJS configuration checks, and a live MP3 job for `https://www.youtube.com/watch?v=7MrdyaSlOfI` passed; no missing-runtime or skipped-EJS warning appeared. |
+| Commit | Pending reviewer approval |
+| Next Role | review |
+
+---
+
+### T-005 — implement — 2026-09-11T13:26:25Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Squashed the reviewed Deno and EJS solver configuration into the task commit. |
+| Files Changed | Dockerfile, app.py, README.md, ROADMAP.md, .ai/PLAN.md, .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | Reviewer verification passed; `git diff --check` passed. |
+| Commit | Created by this handoff's task commit |
+| Next Role | none |
+
+---
+
+### T-005 — review — 2026-09-11T13:25:24Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Reviewed and verified the Deno JS runtime fix: rebuilt the Docker image, confirmed the `js_runtimes`/`remote_components` `ydl_opts` shape against the installed yt-dlp source, and drove live MP3 downloads (previously-failing URL + a playlist-link regression check) through the container with no missing-runtime warning and the EJS solver actively used. |
+| Files Changed | .ai/TASKS.md, .ai/REVIEW.md, .ai/HANDOFF.md |
+| Verdict | PASS |
+| Blocking Findings | none |
+| Next Role | implement |
+
+---
