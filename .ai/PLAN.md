@@ -2,6 +2,93 @@
 
 Status: **ready_for_implement**
 
+Goal: implement Priority 4 (player-client fallback for PO Token / 429 failures) and Priority 5 (720p video download option) of `ROADMAP.md`.
+
+## Scope (Priority 4) — T-006: Prefer non-web player clients
+
+- Problem: after T-005, some downloads now fail via a different path: `HTTP Error 429: Too Many Requests` fetching the webpage, then `Unable to fetch GVS PO Token for web client: Missing required Visitor Data`, ending in `This video is not available`. The `web` client increasingly requires a PO Token yt-dlp can't generate, and is more exposed to IP-based rate limiting.
+- Fix: add `extractor_args: {"youtube": {"player_client": ["android", "ios", "tv", "web"]}}` (or the current yt-dlp-recommended ordering) to the shared `ydl_opts` in `app.py` (same dict built at line ~317, alongside `js_runtimes`/`remote_components`), so yt-dlp tries clients that don't strictly require a PO Token first, and only falls back to `web` last.
+- This applies uniformly to both `mp3` and `video` (and the new `video720` from Priority 5) modes since it's set on the shared `ydl_opts` before the per-mode `format`/`postprocessors` update.
+- No new error-handling paths are needed: if every client fails, the existing `run_job` try/except already marks the job `status="error"` and the UI already surfaces that.
+
+### Files to change (T-006)
+
+- `app.py` — add the `extractor_args` `player_client` ordering to the shared `ydl_opts` dict.
+- `README.md` — document that the app tries multiple YouTube player clients (`android`, `ios`, `tv`, then `web`) to avoid PO-Token/rate-limit failures on the `web` client, and that this is a best-effort mitigation that may need retuning as YouTube changes its anti-bot behavior.
+
+### Validation (T-006)
+
+- `python -m py_compile app.py`
+- `docker build -t yt-dl .` — must exit 0.
+- Live check: re-run a download of a video URL that previously failed with `Missing required Visitor Data` / `This video is not available` (e.g. the reported `LV-NXucnyrc` case) through the running container, and confirm it now succeeds.
+- Inspect `docker logs` during that download and confirm an alternate client (`android`/`ios`/`tv`) is used and the job completes without the PO-Token warning blocking it.
+- Regression spot-check: re-run one plain MP3 download and one plain Video download (non-playlist) and confirm they still succeed with progress bar + correct filename, unaffected by the client-ordering change.
+
+## Scope (Priority 5) — T-007: Add a "Download Video 720p" option
+
+- Add a third mode, `video720`, alongside the existing `mp3`/`video` modes, both server-side and in the UI.
+- Server-side (`app.py`):
+  - Extend the `mode` type from `Literal["mp3", "video"]` to `Literal["mp3", "video", "video720"]` everywhere it's declared: the `/download` route's `Form(...)` parameter (line ~280) and `JobState.mode` (line ~216).
+  - In the `if mode == "mp3": ... else: ...` branch (line ~325 onward) that sets `format`/`merge_output_format`, add a branch for `video720`:
+    ```python
+    elif mode == "video720":
+        ydl_opts.update(
+            {
+                "format": "bestvideo[height<=720]+bestaudio/best[height<=720]",
+                "merge_output_format": "mp4",
+            }
+        )
+    else:  # "video"
+        ydl_opts.update({"format": "bestvideo+bestaudio/best", "merge_output_format": "mp4"})
+    ```
+    This caps the video stream at 720p while still falling back to the best available quality below 720p if that's all that exists (yt-dlp's format selector already does this — no extra fallback logic needed).
+  - No changes needed to `sanitize_filename`, the job store, `progress_hook`, or the `/progress`/`/download/{job_id}/file` endpoints — they're mode-agnostic already.
+- Frontend (inline HTML/JS in `app.py`):
+  - Add a third button next to the existing two (line ~49): `<button type="button" onclick="downloadFile('video720')">Download Video 720p</button>`.
+  - `downloadFile(mode)` already takes `mode` as a parameter and POSTs it through unchanged — confirm no mode-specific branching exists in the JS that would need a new case (per the current implementation, the JS is generic over `mode`, so this should be a markup-only change).
+
+### Files to change (T-007)
+
+- `app.py` — extend the `mode` `Literal` type (route param + `JobState`), add the `video720` format-selection branch, add the third HTML button.
+- `README.md` — document the new **Download Video 720p** button: caps video quality at 720p, falls back to the best available quality if the source is below 720p, and behaves like the existing Video button otherwise (progress bar, auto-delivery, sanitized filename).
+
+### Validation (T-007)
+
+- `python -m py_compile app.py`
+- `docker build -t yt-dl .` — must exit 0.
+- Live check: click **Download Video 720p** on a video known to have >720p streams available; inspect the delivered file's video resolution (e.g. via `ffprobe`) and confirm it is ≤720p.
+- Live check: click **Download Video 720p** on a video whose best quality is below 720p (or force via a low-quality test video) and confirm the download still succeeds with no error.
+- Regression spot-check: confirm **Download MP3** and **Download Video** (unrestricted) still behave exactly as before — correct format/quality, progress bar, filename, playlist-single-video behavior.
+
+## Acceptance Criteria
+
+(from `ROADMAP.md` Priority 4 and Priority 5 — see those sections for full text)
+
+- Priority 4: a previously PO-Token/429-failing video now downloads via an alternate player client; existing behavior (playlist/progress/filename/Deno) unaffected; failures still surface a clean UI error with no crash.
+- Priority 5: a third "Download Video 720p" button exists; it caps video quality at 720p with graceful fallback when the source is lower quality; progress bar, auto-delivery, filename sanitization, and existing MP3/Video buttons are unaffected.
+
+## Implementation Order
+
+1. T-006 first (player-client fallback) — it's an independent, small `ydl_opts` change that other live-download validation (including T-007's) benefits from being in place first, since it reduces the chance of unrelated PO-Token failures muddying 720p testing.
+2. T-007 second (720p mode) — builds on the same `ydl_opts` dict shape.
+
+## Validation (both tasks, combined)
+
+```bash
+python -m py_compile app.py
+docker build -t yt-dl .
+docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl
+sleep 3
+curl -sf http://localhost:8080/ | grep -q "Download Video 720p"
+docker stop yt-dl-test
+```
+
+Live download checks (PO-Token/429 recovery, 720p resolution cap + fallback, MP3/Video regressions) are performed manually/by the reviewer against real YouTube URLs, consistent with how prior tasks were validated — no new automated test framework is introduced.
+
+---
+
+# Previous Plan (Priority 3 — completed, kept for reference)
+
 Goal: implement Priority 3 of `ROADMAP.md` — fix downloads failing with a false `This video is not available` error caused by yt-dlp having no JavaScript runtime available in the container.
 
 ## Scope (Priority 3)

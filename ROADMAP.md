@@ -79,3 +79,48 @@ Objective: fix downloads failing due to yt-dlp's missing JavaScript runtime.
 
 - Fixing videos that are genuinely unavailable (age-restricted with no workaround, region-blocked, deleted, private) — this priority only addresses the missing-JS-runtime-induced false negative.
 - General yt-dlp version upgrade policy beyond what's needed to pair with the new JS runtime.
+
+## Priority 4
+
+Objective: fix downloads failing due to YouTube's PO Token requirement and IP-based rate limiting on the `web` player client.
+
+- Bug: after Priority 3's fix, some downloads now fail differently: `WARNING: [youtube] LV-...: Unable to download webpage: HTTP Error 429: Too Many Requests`, followed by `WARNING: [youtube] Unable to fetch GVS PO Token for web client: Missing required Visitor Data`, ending in `ERROR: [youtube] ...: This video is not available`. The `web` client increasingly requires a Proof-of-Origin (PO) Token yt-dlp cannot generate on its own, and is also more exposed to YouTube's IP-based rate limiting.
+- Fix: configure yt-dlp's `extractor_args` (`player_client`) to prefer player clients that historically don't require a PO Token as strictly (e.g. `android`, `ios`, `tv`), falling back to `web` only if those fail, instead of relying on the `web` client first.
+- This is a best-effort mitigation, not a permanent fix: YouTube's anti-bot requirements change over time, so the chosen client list may need retuning later if YouTube tightens restrictions on the alternate clients too.
+
+## Acceptance Criteria (Priority 4)
+
+- Re-running a download of a video URL that previously failed with `Missing required Visitor Data` / `This video is not available` under the `web` client now succeeds using an alternate player client.
+- Server logs show the alternate player client(s) being used and no longer show `Unable to fetch GVS PO Token for web client` blocking the download.
+- Existing Priority 1/2/3 behavior (single-video-from-playlist, progress bar, filename sanitization, Deno JS runtime) is unaffected.
+- If all configured player clients fail for a given video, the existing error-handling path still surfaces a clear error in the UI with no server crash (no new failure mode introduced).
+
+## Out of Scope
+
+- Running a separate PO-Token-provider service/container.
+- Retry/backoff handling for transient 429s (may be revisited later if switching clients doesn't sufficiently resolve rate limiting).
+- Guaranteeing every video downloads successfully — YouTube's anti-bot measures are outside this app's control.
+
+## Priority 5
+
+Objective: add a capped-720p video download option alongside the existing best-quality video download.
+
+- Add a third button, **Download Video 720p**, next to the existing **Download MP3** and **Download Video** buttons.
+- **Download Video** keeps today's behavior unchanged: best available video+audio quality, no cap.
+- **Download Video 720p** downloads the best available video+audio quality capped at 720p — i.e. yt-dlp format selection equivalent to `bestvideo[height<=720]+bestaudio/best[height<=720]`, merged the same way as today's video mode (`mp4` container via `merge_output_format`).
+- If the video's best available quality is below 720p (e.g. only 480p exists), the 720p button downloads the best quality actually available — no error, no upscaling.
+- All existing behavior applies unchanged to the new mode: single-video-from-playlist (`noplaylist`), background job + live progress bar, sanitized title-based filename with the correct extension, and error handling on failure.
+
+## Acceptance Criteria (Priority 5)
+
+- The UI shows three buttons: Download MP3, Download Video, Download Video 720p.
+- Clicking **Download Video 720p** on a video that has streams above 720p delivers a file whose video stream is at most 720p (not the unrestricted best quality).
+- Clicking **Download Video 720p** on a video whose best quality is below 720p still succeeds and delivers that lower-quality file (no error).
+- The 720p mode shows the same live progress bar (percent/speed/downloaded-total size) and the same auto-delivery-on-completion behavior as the existing Video and MP3 modes.
+- The delivered filename follows the same sanitized-title convention as the existing modes, with the correct video extension.
+- Existing **Download MP3** and **Download Video** behavior is unchanged.
+
+## Out of Scope
+
+- Additional quality tiers beyond 720p (e.g. 480p, 1080p buttons) — only the existing best-quality option and the new 720p-capped option are in scope.
+- A quality-selection dropdown or other UI beyond a third fixed button.

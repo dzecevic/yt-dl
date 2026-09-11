@@ -24,6 +24,11 @@ extraction, avoiding false "This video is not available" failures for some
 videos. The container must be able to reach GitHub during downloads that need
 those scripts.
 
+To reduce YouTube PO-token and rate-limit failures, downloads try the Android,
+iOS, and TV player clients before the web client. This is a best-effort
+mitigation; YouTube's anti-bot requirements change and the client order may
+need retuning in the future.
+
 ### Run
 
 ```bash
