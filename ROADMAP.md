@@ -124,3 +124,29 @@ Objective: add a capped-720p video download option alongside the existing best-q
 
 - Additional quality tiers beyond 720p (e.g. 480p, 1080p buttons) — only the existing best-quality option and the new 720p-capped option are in scope.
 - A quality-selection dropdown or other UI beyond a third fixed button.
+
+## Priority 6
+
+Objective: fix downloads failing due to YouTube's SABR-only streaming rollout by generating real Proof-of-Origin (PO) tokens locally, instead of only reordering player clients.
+
+- Bug: even with Priority 4's `player_client` ordering (`android`, `ios`, `tv`, `web`), some downloads now fail with `WARNING: ... Some android/ios client https formats have been skipped as they are missing a URL. YouTube may have enabled the SABR-only streaming experiment ...`, ending in `ERROR: [youtube] <id>: The page needs to be reloaded.` YouTube's SABR rollout increasingly requires a valid GVS PO Token even for the non-`web` clients Priority 4 relies on, and yt-dlp cannot mint one on its own.
+- Fix: integrate the `bgutil-ytdlp-pot-provider` yt-dlp plugin (PyPI package `bgutil-ytdlp-pot-provider`) in **script mode** (a POT-generation script invoked per yt-dlp call) rather than server mode, so no additional always-on process or container is introduced:
+  - `pip install bgutil-ytdlp-pot-provider` alongside the existing `requirements.txt` dependencies.
+  - Install whatever JS runtime the provider's generation script requires inside the existing `Dockerfile` (the Priority 3 Deno install may or may not satisfy this — confirmed during planning/implementation against the plugin's actual script-mode requirements) and bundle/build the generator script into the image at build time (no network fetch at request time).
+  - Configure yt-dlp (`ydl_opts`/`extractor_args`, e.g. `youtubepot-bgutilscript:script_path=...`) to invoke the bundled script for PO token generation.
+  - Keep the existing `player_client` ordering from Priority 4 unless testing during implementation shows a different order is now preferable now that real PO tokens are available.
+- Still single-container, no external dependencies beyond Docker, no persistent background service/server process for token generation (this supersedes Priority 4's "no separate PO-token-provider service" exclusion specifically for the in-container script-mode plugin — a standalone always-on provider service/container remains out of scope).
+
+## Acceptance Criteria (Priority 6)
+
+- `docker build` still completes without errors after adding the PO-token provider plugin and its runtime dependency.
+- Re-running a download of a video URL that previously failed with `The page needs to be reloaded` / `SABR-only streaming experiment` now succeeds and delivers the file.
+- Server logs show a PO token being generated/used for the download and no longer show the SABR-only-experiment format-skipping warning blocking extraction for that video.
+- Existing Priority 1-5 behavior (single-video-from-playlist, progress bar, filename sanitization, Deno JS runtime, player client ordering, 720p mode) is unaffected.
+- If PO token generation itself fails for a given video, the existing error-handling path still surfaces a clear error in the UI with no server crash (no new failure mode introduced).
+
+## Out of Scope
+
+- Running a standalone always-on PO-token-provider server/container (server mode) — only the in-container, per-call script mode is in scope.
+- Retry/backoff handling for transient failures (unchanged from Priority 4's exclusion).
+- Guaranteeing every video downloads successfully — YouTube's anti-bot measures remain outside this app's control.

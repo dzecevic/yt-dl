@@ -322,8 +322,13 @@ async def download(
         "js_runtimes": {"deno": {"path": shutil.which("deno") or "deno"}},
         # Current YouTube extraction may need yt-dlp's official EJS solver scripts.
         "remote_components": ["ejs:github"],
-        # Prefer clients that can avoid the web client's PO-token requirement.
-        "extractor_args": {"youtube": {"player_client": ["android", "ios", "tv", "web"]}},
+        # Include mobile web formats using PO tokens from the bundled script.
+        "extractor_args": {
+            "youtube": {"player_client": ["mweb", "android", "ios", "tv", "web"]},
+            "youtubepot-bgutilscript": {
+                "server_home": ["/opt/bgutil-ytdlp-pot-provider/server"]
+            },
+        },
     }
     if mode == "mp3":
         ydl_opts.update(

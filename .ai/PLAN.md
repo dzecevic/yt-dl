@@ -2,6 +2,74 @@
 
 Status: **ready_for_implement**
 
+Goal: implement Priority 6 of `ROADMAP.md` — fix downloads failing due to YouTube's SABR-only streaming rollout by generating real PO tokens locally via the `bgutil-ytdlp-pot-provider` plugin in script mode.
+
+## Scope (Priority 6) — T-008: Local PO-token generation via bgutil script mode
+
+- Problem: even with Priority 4's `player_client` ordering (`android`, `ios`, `tv`, `web`), some downloads now fail with `WARNING: ... Some android/ios client https formats have been skipped as they are missing a URL. YouTube may have enabled the SABR-only streaming experiment ...`, ending in `ERROR: [youtube] <id>: The page needs to be reloaded.` YouTube's SABR rollout increasingly requires a valid GVS PO Token even for the non-`web` clients Priority 4 relies on, and yt-dlp cannot mint one on its own.
+- Fix: integrate the `bgutil-ytdlp-pot-provider` yt-dlp plugin (PyPI package, confirmed current release `2.0.2`) in **script mode** — a per-call POT-generation script, not the always-on HTTP server mode — so no new long-running process or container is introduced:
+  - Confirmed via the upstream README: script mode requires either Node.js **or** Deno on `PATH` ("just make sure either `node` or `deno` is available in your PATH"); Deno is officially supported, not just Node. The Dockerfile already installs Deno for Priority 3, so **no new JS runtime needs to be added** — the existing Deno install is reused for both yt-dlp's own JS deciphering and the POT-provider script.
+  - Build-time setup, pinned to release `2.0.2` for reproducibility (no network fetch at request time):
+    1. Download and extract the `2.0.2` release tarball of `Brainicism/bgutil-ytdlp-pot-provider` into `/opt/bgutil-ytdlp-pot-provider` in the image.
+    2. `cd /opt/bgutil-ytdlp-pot-provider/server && deno install --allow-scripts=npm:canvas --frozen` to set up the script's dependencies via Deno (per the upstream Deno setup path), at build time.
+  - `pip install bgutil-ytdlp-pot-provider` (add to `requirements.txt`) so the plugin's yt-dlp entry point is registered automatically — no extra plugin-dir configuration needed.
+  - Configure yt-dlp's shared `ydl_opts["extractor_args"]` in `app.py` (currently only keyed by `"youtube"`, line ~326) to also include the `youtubepot-bgutilscript` extractor key pointing at the installed script's `server_home`:
+    ```python
+    "extractor_args": {
+        "youtube": {"player_client": ["android", "ios", "tv", "web"]},
+        "youtubepot-bgutilscript": {"server_home": ["/opt/bgutil-ytdlp-pot-provider/server"]},
+    },
+    ```
+    (Confirm the exact value type — string vs single-item list — against the installed plugin version's argument parsing at implementation time; yt-dlp `extractor_args` values are generally lists of strings.)
+  - Keep the existing `player_client` ordering from Priority 4 unchanged for this task; only revisit it if live testing shows a different order is now preferable with real PO tokens available (note any such change in the implementation handoff, but it is not required for this task's acceptance criteria).
+- Still single-container, no external dependencies beyond Docker, no persistent background service/server process for token generation — this is the in-container script-mode path only; a standalone always-on provider service/container remains out of scope per `ROADMAP.md`.
+
+### Files to change (T-008)
+
+- `Dockerfile` — add the build step(s) to fetch/extract the pinned `bgutil-ytdlp-pot-provider` `2.0.2` release into `/opt/bgutil-ytdlp-pot-provider` and run `deno install --allow-scripts=npm:canvas --frozen` in its `server/` directory, reusing the already-installed Deno binary. No new apt packages should be needed (`curl`/`unzip` or `tar` already present); use whichever extraction tool is already available or add the minimal one required.
+- `requirements.txt` — add `bgutil-ytdlp-pot-provider` (pinned to the version matching the extracted release, e.g. `bgutil-ytdlp-pot-provider==2.0.2`, confirmed against the actual published PyPI version at implementation time).
+- `app.py` — extend the shared `ydl_opts["extractor_args"]` dict with the `youtubepot-bgutilscript: {"server_home": [...]}` entry pointing at the in-image script path.
+- `README.md` — update the "Build" section: document that the image also sets up the `bgutil-ytdlp-pot-provider` script-mode PO-token generator (reusing the existing Deno runtime, no always-on server), why it's needed (YouTube's SABR rollout requiring GVS PO tokens even on non-web player clients), and that it runs per-download rather than as a persistent service.
+
+### Validation (T-008)
+
+- `python -m py_compile app.py`
+- `docker build -t yt-dl .` — must exit 0.
+- `docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl`, then `docker exec yt-dl-test deno --version` (still present) and confirm the provider script files exist at `/opt/bgutil-ytdlp-pot-provider/server` inside the image (e.g. `docker exec yt-dl-test ls /opt/bgutil-ytdlp-pot-provider/server`).
+- Live check: re-run a download of the video URL that previously failed with `The page needs to be reloaded` / `SABR-only streaming experiment` (the reported `4bMOTTJqGgM` case) through the running container, and confirm it now succeeds and delivers a file.
+- Inspect `docker logs` during that download and confirm no SABR-only-experiment format-skipping warning blocks extraction for that video, and that a PO token is generated/used (yt-dlp debug/verbose output or the absence of the prior error is sufficient evidence; exact log phrasing depends on the installed yt-dlp/plugin versions).
+- Regression spot-check: re-run one plain MP3 download, one plain Video download, and one `video720` download (non-playlist) and confirm they still succeed with progress bar + correct filename, unaffected by the new extractor_args entry.
+- Negative check: confirm a deliberately invalid URL still returns the existing clean UI error path with no server crash (no new failure mode introduced by the POT-provider integration).
+
+## Acceptance Criteria
+
+(from `ROADMAP.md` Priority 6 — see that section for full text)
+
+- `docker build` still completes without errors after adding the PO-token provider plugin and reusing the existing Deno runtime.
+- A previously `SABR-only streaming experiment` / `The page needs to be reloaded` failing video now downloads successfully.
+- Server logs no longer show the SABR-only-experiment warning blocking extraction for that video.
+- Existing Priority 1-5 behavior (single-video-from-playlist, progress bar, filename sanitization, Deno JS runtime, player client ordering, 720p mode) is unaffected.
+- If PO token generation itself fails for a given video, the existing error-handling path still surfaces a clear error in the UI with no server crash.
+
+## Validation (combined)
+
+```bash
+python -m py_compile app.py
+docker build -t yt-dl .
+docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl
+sleep 3
+docker exec yt-dl-test deno --version
+docker exec yt-dl-test ls /opt/bgutil-ytdlp-pot-provider/server
+curl -sf http://localhost:8080/ | grep -q "Download MP3"
+docker stop yt-dl-test
+```
+
+Live download checks (previously-failing SABR/PO-token URL now succeeding, log warning gone, MP3/Video/720p/playlist/error-path regressions) are performed manually/by the reviewer against real YouTube URLs, consistent with how prior tasks were validated — no new automated test framework is introduced.
+
+---
+
+# Previous Plan (Priority 4 + Priority 5 — completed, kept for reference)
+
 Goal: implement Priority 4 (player-client fallback for PO Token / 429 failures) and Priority 5 (720p video download option) of `ROADMAP.md`.
 
 ## Scope (Priority 4) — T-006: Prefer non-web player clients
@@ -28,8 +96,8 @@ Goal: implement Priority 4 (player-client fallback for PO Token / 429 failures) 
 
 - Add a third mode, `video720`, alongside the existing `mp3`/`video` modes, both server-side and in the UI.
 - Server-side (`app.py`):
-  - Extend the `mode` type from `Literal["mp3", "video"]` to `Literal["mp3", "video", "video720"]` everywhere it's declared: the `/download` route's `Form(...)` parameter (line ~280) and `JobState.mode` (line ~216).
-  - In the `if mode == "mp3": ... else: ...` branch (line ~325 onward) that sets `format`/`merge_output_format`, add a branch for `video720`:
+  - Extend the `mode` type from `Literal["mp3", "video"]` to `Literal["mp3", "video", "video720"]` everywhere it's declared: the `/download` route's `Form(...)` parameter and `JobState.mode`.
+  - In the `if mode == "mp3": ... else: ...` branch that sets `format`/`merge_output_format`, add a branch for `video720`:
     ```python
     elif mode == "video720":
         ydl_opts.update(
@@ -41,16 +109,14 @@ Goal: implement Priority 4 (player-client fallback for PO Token / 429 failures) 
     else:  # "video"
         ydl_opts.update({"format": "bestvideo+bestaudio/best", "merge_output_format": "mp4"})
     ```
-    This caps the video stream at 720p while still falling back to the best available quality below 720p if that's all that exists (yt-dlp's format selector already does this — no extra fallback logic needed).
   - No changes needed to `sanitize_filename`, the job store, `progress_hook`, or the `/progress`/`/download/{job_id}/file` endpoints — they're mode-agnostic already.
 - Frontend (inline HTML/JS in `app.py`):
-  - Add a third button next to the existing two (line ~49): `<button type="button" onclick="downloadFile('video720')">Download Video 720p</button>`.
-  - `downloadFile(mode)` already takes `mode` as a parameter and POSTs it through unchanged — confirm no mode-specific branching exists in the JS that would need a new case (per the current implementation, the JS is generic over `mode`, so this should be a markup-only change).
+  - Add a third button next to the existing two: `<button type="button" onclick="downloadFile('video720')">Download Video 720p</button>`.
 
 ### Files to change (T-007)
 
 - `app.py` — extend the `mode` `Literal` type (route param + `JobState`), add the `video720` format-selection branch, add the third HTML button.
-- `README.md` — document the new **Download Video 720p** button: caps video quality at 720p, falls back to the best available quality if the source is below 720p, and behaves like the existing Video button otherwise (progress bar, auto-delivery, sanitized filename).
+- `README.md` — document the new **Download Video 720p** button.
 
 ### Validation (T-007)
 
@@ -58,19 +124,12 @@ Goal: implement Priority 4 (player-client fallback for PO Token / 429 failures) 
 - `docker build -t yt-dl .` — must exit 0.
 - Live check: click **Download Video 720p** on a video known to have >720p streams available; inspect the delivered file's video resolution (e.g. via `ffprobe`) and confirm it is ≤720p.
 - Live check: click **Download Video 720p** on a video whose best quality is below 720p (or force via a low-quality test video) and confirm the download still succeeds with no error.
-- Regression spot-check: confirm **Download MP3** and **Download Video** (unrestricted) still behave exactly as before — correct format/quality, progress bar, filename, playlist-single-video behavior.
-
-## Acceptance Criteria
-
-(from `ROADMAP.md` Priority 4 and Priority 5 — see those sections for full text)
-
-- Priority 4: a previously PO-Token/429-failing video now downloads via an alternate player client; existing behavior (playlist/progress/filename/Deno) unaffected; failures still surface a clean UI error with no crash.
-- Priority 5: a third "Download Video 720p" button exists; it caps video quality at 720p with graceful fallback when the source is lower quality; progress bar, auto-delivery, filename sanitization, and existing MP3/Video buttons are unaffected.
+- Regression spot-check: confirm **Download MP3** and **Download Video** (unrestricted) still behave exactly as before.
 
 ## Implementation Order
 
-1. T-006 first (player-client fallback) — it's an independent, small `ydl_opts` change that other live-download validation (including T-007's) benefits from being in place first, since it reduces the chance of unrelated PO-Token failures muddying 720p testing.
-2. T-007 second (720p mode) — builds on the same `ydl_opts` dict shape.
+1. T-006 first (player-client fallback).
+2. T-007 second (720p mode).
 
 ## Validation (both tasks, combined)
 
@@ -93,68 +152,11 @@ Goal: implement Priority 3 of `ROADMAP.md` — fix downloads failing with a fals
 
 ## Scope (Priority 3)
 
-- **T-005 — Install Deno as yt-dlp's JS runtime**:
-  - Add Deno (a single static binary, yt-dlp's documented lightweight JS runtime) to the `Dockerfile` so it's on `PATH` at container run time.
-  - Point yt-dlp at it explicitly via `ydl_opts` (rather than relying on autodetection) so behavior doesn't silently regress if `deno` ever isn't found on `PATH`.
-  - Allow yt-dlp to retrieve its official GitHub-hosted EJS challenge-solver scripts when current YouTube extraction requires them.
-  - Verify server logs stop showing `WARNING: ... No supported JavaScript runtime could be found` during a normal download, and that a video URL exhibiting the `This video is not available` failure now succeeds.
-  - Document the new build-time/runtime dependency and its purpose in `README.md`.
+- **T-005 — Install Deno as yt-dlp's JS runtime**: add Deno to the `Dockerfile`, point yt-dlp at it explicitly via `ydl_opts`, allow retrieval of official GitHub-hosted EJS challenge-solver scripts, verify the missing-runtime warning disappears, and document the dependency in `README.md`.
 
 ## Acceptance Criteria
 
-(from `ROADMAP.md` Priority 3)
-
-- `docker build` still completes without errors after adding Deno.
-- Re-running a download of a video URL that previously failed with `This video is not available` (due to the missing JS runtime) succeeds and delivers the file.
-- Server logs no longer show `No supported JavaScript runtime could be found` during a normal MP3 or Video download.
-- Existing Priority 1/2 behavior (single-video-from-playlist, progress bar, filename sanitization) is unaffected.
-
-## Implementation Phases
-
-### Phase 1 — T-005: Add Deno and wire it into yt-dlp
-
-**Files to change:**
-- `Dockerfile`
-- `app.py`
-- `README.md` (document the Deno dependency and why it's needed)
-
-**Changes in `Dockerfile`:**
-1. Install Deno in the build stage. Simplest reliable path for a `python:3.12-slim` (Debian) base without adding curl/unzip as extra layers if avoidable — use the official install script, which only needs `curl` and `unzip`:
-   ```dockerfile
-   RUN apt-get update \
-       && apt-get install -y --no-install-recommends ffmpeg curl unzip \
-       && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
-       && rm -rf /var/lib/apt/lists/*
-   ```
-   This places the `deno` binary at `/usr/local/bin/deno`, already on `PATH` for subsequent `RUN`/`CMD` layers and for the app at runtime.
-2. Keep the rest of the Dockerfile (`WORKDIR`, `COPY requirements.txt`, `pip install`, `COPY app.py`, `EXPOSE`, `CMD`) unchanged.
-
-**Changes in `app.py`:**
-1. In the shared `ydl_opts` construction (around line 317, alongside `outtmpl`/`noplaylist`/`progress_hooks`), explicitly point yt-dlp at the installed runtime instead of relying purely on `PATH` autodetection, so a missing/misconfigured binary fails loudly rather than silently degrading:
-   ```python
-   ydl_opts: dict[str, object] = {
-       "outtmpl": output_template,
-       "noplaylist": True,
-       "progress_hooks": [progress_hook],
-       "js_runtimes": {"deno": {"path": shutil.which("deno") or "deno"}},
-       "remote_components": ["ejs:github"],
-   }
-   ```
-   (Exact option name/shape to be confirmed against the installed yt-dlp version's `--js-runtimes` support at implementation time — yt-dlp exposes this as a CLI flag `--js-runtimes RUNTIME[:PATH]`; the implementer should check `yt_dlp.YoutubeDL` / `yt_dlp.options` for the corresponding `ydl_opts` key in the pinned `yt-dlp` version and use that key, falling back to relying on autodetection via `PATH` only if no explicit option key exists in that version, in which case the Dockerfile's `PATH` install alone satisfies the requirement.)
-2. Add `remote_components: ["ejs:github"]` to allow the EJS scripts needed by current yt-dlp releases to be fetched from the official yt-dlp GitHub repository.
-3. Add `import shutil` if not already imported and used only for this lookup.
-
-**Validation:**
-- `python -m py_compile app.py`
-- `docker build -t yt-dl .` — must exit 0.
-- `docker run --rm -d -p 8080:8080 --name yt-dl-test yt-dl`, then `docker exec yt-dl-test deno --version` to confirm the binary is present and runnable in the final image.
-- Live check: paste the video URL that previously failed (`https://www.youtube.com/watch?v=7MrdyaSlOfI`, without playlist params) through the running container for MP3 or Video mode, and confirm it downloads successfully instead of failing with `This video is not available`.
-- Inspect `docker logs yt-dl-test` during that download and confirm the `No supported JavaScript runtime could be found` warning is no longer present.
-- Regression spot-check: re-run one playlist-link download (`&list=...`) and confirm only the single video downloads, progress bar still updates, and the delivered filename still matches the sanitized video title (Priority 1/2 behavior unaffected).
-- `docker stop yt-dl-test`
-
-**Documentation update (`README.md`):**
-- Add a short note under "Getting Started" / near the Build section stating that the image installs Deno and permits official GitHub-hosted EJS challenge-solver retrieval so yt-dlp can perform JS-based signature/PO-token deciphering required by current YouTube extraction, and that GitHub access is needed for downloads requiring those scripts.
+(from `ROADMAP.md` Priority 3 — see that section for full text)
 
 ## Validation (Priority 3)
 
@@ -168,8 +170,6 @@ curl -sf http://localhost:8080/ | grep -q "Download MP3"
 docker stop yt-dl-test
 ```
 
-Live download checks (previously-failing video URL now succeeds, log warning gone, playlist-link/progress-bar/filename regressions) are performed manually/by the reviewer against real YouTube URLs, consistent with how prior tasks were validated — no new automated test framework is introduced.
-
 ---
 
 # Previous Plan (Priority 2 — completed, kept for reference)
@@ -178,122 +178,12 @@ Goal: implement Priority 2 of `ROADMAP.md` — single-video-only downloads from 
 
 ## Scope
 
-- **T-003 — Single video from playlist links + correct filenames** (no architecture change; still one synchronous `POST /download` request/response):
-  - Pass yt-dlp's `noplaylist: True` so a playlist URL or a `watch?v=...&list=...` URL only ever downloads the one referenced video.
-  - Add a `sanitize_filename(title, fallback_id)` helper: strip characters outside letters (any language)/digits/spaces/`- _ . ( ) , '`, collapse resulting whitespace, trim, and fall back to the video id if nothing usable remains.
-  - Extract `title`/`id` from yt-dlp's result info dict and pass the sanitized name explicitly as `FileResponse(..., filename=...)`, decoupled from whatever yt-dlp happens to name the file on disk.
-  - Fix the real UUID-looking-filename bug: `response.blob()` in the frontend JS strips the `Content-Disposition` header, so `link.download = ''` makes the browser invent a blob-id-like name. Read the filename from the `Content-Disposition` response header in JS and set `link.download` to it explicitly (fallback to a generic name only if the header is somehow missing).
-- **T-004 — Background job + live progress bar** (architecture change, builds on T-003):
-  - Split `POST /download` into three endpoints:
-    - `POST /download` — validates the URL, creates an in-memory job record (`job_id = uuid4()`, status `pending`), schedules the actual yt-dlp run on a background thread (`asyncio.get_running_loop().run_in_executor`), and returns `{"job_id": ...}` immediately (no file streaming here anymore).
-    - `GET /progress/{job_id}` — returns the job's current `{status, percent, speed, downloaded_bytes, total_bytes, filename, error}` from the in-memory store. `status` is one of `downloading`, `finished`, `error`.
-    - `GET /download/{job_id}/file` — once `status == finished`, streams the prepared file via `FileResponse` (reusing T-003's sanitized filename) with `BackgroundTask` cleanup of the job's temp dir and job record; returns 409/404 if called before completion or after cleanup.
-  - Progress capture: a yt-dlp `progress_hooks` callback updates the job's dict on each tick using `downloaded_bytes`, `total_bytes` (or `total_bytes_estimate`), `speed`, and computed percent; a `postprocessor_hooks` callback (or the `finished` hook state) marks the job `finished` once the final file is ready.
-  - Job store: a plain in-memory `dict[str, JobState]` guarded by a `threading.Lock` (single-process app, matches "no persistent storage" constraint). Entries are removed after the file is served, and a periodic/best-effort cleanup drops stale jobs (e.g. no progress endpoint hit within N minutes) so a browser tab closed mid-download doesn't leak a temp dir forever.
-  - Frontend JS rework:
-    - `downloadFile(mode)` now: POSTs to `/download` to obtain `job_id`, shows the progress bar area, then polls `GET /progress/{job_id}` every 500ms.
-    - On each poll: update a `<progress>` bar (or styled div) with percent, and a text line with speed (human-readable, e.g. `1.2 MB/s`) and `downloaded / total` size (human-readable bytes).
-    - On `status == finished`: stop polling, fetch `GET /download/{job_id}/file`, read filename from `Content-Disposition` (per T-003's fix), trigger the save via the existing blob+anchor pattern, then hide the progress bar and clear status text.
-    - On `status == error`: stop polling, show the error message in the existing `#status` div, hide the progress bar.
-  - HTML/CSS: add a progress bar element (native `<progress>` plus a small text line for speed/size) directly below the two buttons, hidden by default, shown only while a job is active.
+- **T-003 — Single video from playlist links + correct filenames**: `noplaylist: True`, `sanitize_filename` helper, `Content-Disposition`-based frontend filename fix.
+- **T-004 — Background job + live progress bar**: `POST /download` + `GET /progress/{job_id}` + `GET /download/{job_id}/file`, in-memory job store, yt-dlp `progress_hooks`, frontend polling + progress bar UI.
 
 ## Acceptance Criteria
 
-(from `ROADMAP.md` Priority 2)
-
-- Pasting a playlist URL (or a watch URL with a `list=` param) and clicking MP3 or Video downloads only that one video, never the rest of the playlist.
-- Starting a download shows a progress bar below the buttons that updates with percentage, speed, and downloaded/total size while the server is processing.
-- When the download finishes, the file is automatically delivered to the browser (save dialog) without an extra click.
-- The saved file's name matches the video's title (emoji/icons/symbols removed, normal characters kept) instead of a UUID or other opaque id, and still ends in the correct extension.
-- If the download fails server-side, the UI shows a clear error in place of the progress bar (no server crash, no stuck spinner).
-
-## Implementation Phases
-
-### Phase 1 — T-003: Single video from playlists + correct filenames
-
-**Files to change:**
-- `app.py`
-- `README.md` (document: playlist links only download the referenced video; filenames follow the video title with icons/emoji stripped)
-
-**Changes in `app.py`:**
-1. Add `ydl_opts["noplaylist"] = True` for both `mp3` and `video` modes.
-2. Add a module-level helper:
-   ```python
-   import re
-
-   _FILENAME_ALLOWED = re.compile(r"[^\w\s.,'()\-]", re.UNICODE)
-   _WHITESPACE = re.compile(r"\s+")
-
-   def sanitize_filename(title: str, fallback_id: str) -> str:
-       cleaned = _FILENAME_ALLOWED.sub("", title or "")
-       cleaned = _WHITESPACE.sub(" ", cleaned).strip()
-       return cleaned or fallback_id
-   ```
-   (`\w` under `re.UNICODE`, the Python 3 default, matches any-language letters/digits/underscore, so non-Latin titles are preserved; emoji/symbols/pictographs fall outside `\w`, whitespace, and the explicit punctuation set and are dropped.)
-3. In `fetch_media`, call `downloader.extract_info(url, download=True)` (instead of `.download([url])`) to get the info dict back; read `info.get("title")` and `info.get("id")`, compute `display_name = sanitize_filename(title, id) + Path(media_path).suffix`.
-4. Pass `filename=display_name` to the existing `FileResponse(...)` call instead of `media_path.name`.
-5. In the frontend `<script>`, change the success branch of `downloadFile`:
-   ```js
-   const disposition = response.headers.get('content-disposition') || '';
-   const match = /filename\*?=(?:UTF-8''|")?([^\";]+)/i.exec(disposition);
-   const filename = match ? decodeURIComponent(match[1].replace(/"/g, '')) : 'download';
-   ...
-   link.download = filename;
-   ```
-   Keep the rest of the blob/anchor logic unchanged.
-
-**Validation:**
-- `python -m py_compile app.py`
-- Unit-style check (via a small mocked test or manual `python -c`) that `sanitize_filename("Song 🔥 Title ✨ (Live)", "abc123") == "Song  Title  (Live)"` collapsed to single spaces → `"Song Title (Live)"`, and `sanitize_filename("🔥🔥🔥", "abc123") == "abc123"`.
-- Manual/live check: paste a `watch?v=...&list=...` URL and confirm only the single video downloads; confirm the saved filename in the browser matches the (emoji-stripped) video title, not a UUID.
-
-### Phase 2 — T-004: Background job + live progress bar
-
-**Files to change:**
-- `app.py`
-- `README.md` (document the new `/download`, `/progress/{job_id}`, `/download/{job_id}/file` flow and the progress bar UI; note job state is in-memory/non-persistent)
-
-**Backend changes in `app.py`:**
-1. Add a `JobState` structure (dataclass or `TypedDict`) with fields: `status` (`"downloading" | "finished" | "error"`), `percent`, `speed`, `downloaded_bytes`, `total_bytes`, `temp_dir`, `file_path`, `filename`, `error_message`, `mode`, `created_at`.
-2. Add a module-level `_jobs: dict[str, JobState]` and `_jobs_lock = threading.Lock()`.
-3. `POST /download` (`url`, `mode` form fields, same validation as today):
-   - Validate URL as today (raise `HTTPException(400)` on invalid/empty).
-   - Create `job_id = str(uuid4())`, create the temp dir, seed a `JobState(status="downloading", ...)` in `_jobs` under the lock.
-   - Define a `progress_hook(d)` closure that, under the lock, updates the job's `percent`/`speed`/`downloaded_bytes`/`total_bytes` from `d["status"]`, `d.get("downloaded_bytes")`, `d.get("total_bytes") or d.get("total_bytes_estimate")`, `d.get("speed")`; on `d["status"] == "error"` marks the job `error`.
-   - Build `ydl_opts` same as T-003 (`noplaylist: True`, plus `progress_hooks: [progress_hook]`).
-   - Define `run_job()` that calls `extract_info(url, download=True)`, computes `display_name` via `sanitize_filename` (from T-003), locates the produced file, and updates the job to `status="finished"` with `file_path`/`filename` set; wraps in try/except to set `status="error"`/`error_message` on failure, and cleans up the temp dir on error (not on success — success cleanup happens after the file is served).
-   - Schedule `run_job` via `asyncio.get_running_loop().run_in_executor(None, run_job)` **without awaiting it** (fire-and-forget task kept referenced, e.g. appended to a module-level `set` of pending futures to avoid GC warnings).
-   - Return `JSONResponse({"job_id": job_id})`.
-4. `GET /progress/{job_id}`:
-   - Look up the job under the lock; 404 (JSON error) if unknown.
-   - Return `{"status", "percent", "speed", "downloaded_bytes", "total_bytes", "error"}` (omit file path from the response).
-5. `GET /download/{job_id}/file`:
-   - Look up the job; 404 if unknown, 409 (JSON error) if not yet `finished`.
-   - Return `FileResponse(job.file_path, filename=job.filename, background=BackgroundTask(cleanup_job, job_id))` where `cleanup_job` removes the temp dir and pops the job from `_jobs` under the lock.
-6. Best-effort stale-job sweep: a small helper (called opportunistically, e.g. at the top of `POST /download`) that drops any job older than a fixed TTL (e.g. 30 minutes) whose temp dir hasn't been claimed, cleaning up its temp dir — keeps the in-memory store from growing unbounded if a browser tab is closed mid-download. No background scheduler/thread is introduced solely for this; it piggybacks on request handling to keep the app dependency-free.
-
-**Frontend changes (inline `HTML`/JS in `app.py`):**
-1. Add markup below the buttons:
-   ```html
-   <div id="progress-wrap" hidden>
-     <progress id="progress-bar" max="100" value="0"></progress>
-     <div id="progress-text"></div>
-   </div>
-   ```
-2. Rework `downloadFile(mode)`:
-   - POST to `/download`, parse `{job_id}` (existing error handling for non-2xx/JSON stays the same shape as today).
-   - Show `#progress-wrap`, start `setInterval` polling `GET /progress/{job_id}` every 500ms.
-   - On each tick: update `#progress-bar.value` from `percent`; update `#progress-text` with a human-readable line, e.g. `formatSpeed(speed) + ' · ' + formatBytes(downloaded_bytes) + ' / ' + formatBytes(total_bytes)`.
-   - Add small `formatBytes(n)` / `formatSpeed(n)` helpers (KB/MB/GB, `/s` suffix), handling `null`/unknown total gracefully (e.g. show downloaded size only if total is unknown).
-   - On `status === 'finished'`: `clearInterval`, fetch `GET /download/{job_id}/file`, apply the same `Content-Disposition`-based filename logic from T-003, trigger the blob/anchor save, then hide `#progress-wrap` and reset text/bar.
-   - On `status === 'error'`: `clearInterval`, hide `#progress-wrap`, show `error` (or a generic message) in `#status`.
-   - Guard against overlapping downloads from double-clicks (e.g. disable buttons while a job is active, re-enable on finish/error).
-
-**Validation:**
-- `python -m py_compile app.py`
-- Manual/live check via `docker run` (or local uvicorn): start an MP3 download, observe the progress bar advancing with percent/speed/size, confirm the file auto-downloads on completion with the correct sanitized title-based filename; repeat for Video mode.
-- Manual check: trigger a server-side failure path (e.g. malformed-but-http-prefixed URL) and confirm the progress bar disappears and the existing `#status` error text appears instead, with no server crash.
-- Manual check: confirm a playlist URL still only fetches the single video (retained from T-003) end-to-end through the new job flow.
+(from `ROADMAP.md` Priority 2 — see that section for full text)
 
 ## Validation (both phases)
 

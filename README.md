@@ -24,10 +24,25 @@ extraction, avoiding false "This video is not available" failures for some
 videos. The container must be able to reach GitHub during downloads that need
 those scripts.
 
-To reduce YouTube PO-token and rate-limit failures, downloads try the Android,
-iOS, and TV player clients before the web client. This is a best-effort
-mitigation; YouTube's anti-bot requirements change and the client order may
-need retuning in the future.
+To reduce YouTube PO-token and rate-limit failures, downloads use the mobile
+web (`mweb`), Android, iOS, TV, and web player clients. The mobile web client
+uses the bundled PO-token provider and can supply downloadable HTTPS formats
+when other clients expose only SABR or DRM-protected formats. This follows
+yt-dlp's [PO-token setup guidance](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide).
+It remains a best-effort mitigation; YouTube's anti-bot requirements change
+and the client selection may need retuning in the future.
+
+The image also bundles the `bgutil-ytdlp-pot-provider` plugin and generation
+script, both pinned to `2.0.2`. The script and its dependencies are installed
+at build time under `/opt/bgutil-ytdlp-pot-provider/server`. It reuses Deno to
+generate Proof-of-Origin (PO) tokens on demand during downloads, without an
+always-on token server or another container. It supplies GVS PO tokens for
+the mobile web client as YouTube rolls out stricter streaming checks. Token
+generation still needs network access to YouTube. Selected clients may still
+log SABR warnings about some formats being skipped without preventing a
+download through an available mobile web format. PO tokens do not decode SABR
+or decrypt DRM-protected video; if no supported format is available, the
+failure appears in the download UI.
 
 ### Run
 

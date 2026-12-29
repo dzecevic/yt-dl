@@ -329,3 +329,83 @@ Append-only role handoff log. Each role adds one entry when its step is complete
 | Next Role | implement |
 
 ---
+
+### T-008 — plan — 2026-12-29T08:32:16Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Scoped and planned Priority 6: fix the new SABR-only-streaming / "page needs to be reloaded" download failures by integrating the bgutil-ytdlp-pot-provider plugin in script mode (reusing the existing Deno runtime, no new always-on service), confirmed via upstream README that Deno is officially supported for script mode. |
+| Files Changed | ROADMAP.md, .ai/PLAN.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Next Role | implement |
+
+---
+
+### T-008 — implement — 2026-12-29T12:45:46Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Integrated the pinned 2.0.2 script-mode PO-token provider with the existing Deno runtime and unchanged player-client ordering; token retrieval works, but live download-success acceptance remains unmet because SABR/DRM still blocks extraction. |
+| Files Changed | Dockerfile, requirements.txt, app.py, README.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | PASS: `PYTHONPYCACHEPREFIX=/tmp/yt-dl-t008-pycache python3 -m py_compile app.py`, `docker build -t yt-dl .`, container `python -m py_compile app.py`, Deno 2.9.10 and provider directory checks; installed plugin source confirms list-valued `server_home`; a fresh `docker run --rm --network none` with Deno `--cached-only` and the plugin's read/write permissions runs `generate_once.ts --version` and returns 2.0.2. PASS: `/tmp/yt-dl-t008-job-check.py` checks all three modes with mocked extraction, playlist isolation configuration, progress values, Unicode filename cleanup, delivery cleanup, and provider-failure handling. PASS: live homepage/buttons, HTTP 400 invalid-URL response, and server responsiveness after failures. FAIL: `/tmp/yt-dl-t008-live-check.py` attempts MP3/Video/video720 for speech-only `jNQXAC9IVRw`; all return `This video is DRM protected`, with SABR format-skipping warnings. Metadata-only `yt-dlp --simulate --verbose` for reported `4bMOTTJqGgM` confirms `Retrieved a gvs PO Token for web client`, but SABR/DRM leaves no requested format; the music compilation was not downloaded. No successful live file delivery or browser E2E result is claimed. Logs: `/tmp/yt-dl-t008-container.log`, `/tmp/yt-dl-t008-metadata.log`. Test container stopped; `git diff --check` passed. |
+| Commit | Pending reviewer approval via `commit_task T-008`; no commit created. |
+| Next Role | review |
+
+---
+
+---
+
+### T-008 — review — 2026-12-29T12:58:00Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Build, provider setup and error path verified, but live downloads (mp3/video/video720 on 4bMOTTJqGgM and jNQXAC9IVRw) all still fail with SABR/DRM errors, so the core acceptance criterion is unmet; `mweb` client with POT yields formats and is suggested. |
+| Files Changed | .ai/TASKS.md, .ai/REVIEW.md, .ai/HANDOFF.md |
+| Verdict | FAIL |
+| Blocking Findings | 1. No live download succeeds; player_client order needs revisiting (e.g. add `mweb`). |
+| Next Role | implement |
+
+---
+
+### T-008 — implement — 2026-12-29T12:58:26Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Addressed review round 1's required fix by adding `mweb` to the shared player clients, restoring downloads with the bundled PO-token provider, and documenting the client selection and nonblocking SABR warnings. |
+| Files Changed | app.py, README.md, .ai/TASKS.md, .ai/HANDOFF.md; the rework commit also includes the previously staged T-008 Dockerfile, requirements.txt, ROADMAP.md, .ai/PLAN.md, and review artifacts. |
+| Validation | PASS: host/container `python -m py_compile app.py`, `docker build -t yt-dl .`, Deno 2.9.10/provider-directory checks, and `git diff HEAD --check`. Updated `/tmp/yt-dl-t008-job-check.py` passes all modes, progress, Unicode filename cleanup, playlist isolation, delivery cleanup, and simulated provider failure. `/tmp/yt-dl-t008-live-check.py` passes homepage/buttons, invalid URL (400), MP3/Video/video720 plus a playlist-context video720 job on previously failing speech-only `jNQXAC9IVRw`; all deliver correctly named files with observed progress and cleanup. ffprobe confirms MP3 audio and MP4 video+audio at 240p (lower-quality fallback); no new live >720p cap proof or browser automation is claimed. Logs confirm mweb PO-token generation and single-video playlist handling; partial SABR/TV-DRM warnings do not block delivery. Duplicate provider-registration errors were not reproduced; one installed plugin directory was found. Reported music compilation `4bMOTTJqGgM` was not downloaded. Evidence: `/tmp/yt-dl-t008-rework-live.log`, `/tmp/yt-dl-t008-rework-container.log`. Test container stopped. |
+| Commit | `0d932be fix(downloads): restore YouTube downloads with mobile web PO tokens` |
+| Next Role | review |
+
+---
+
+---
+
+### T-008 — review — 2026-12-29T13:30:00Z
+
+| Field | Value |
+|-------|-------|
+| Agent | claude |
+| Summary | Re-verified the rework: build, Deno/provider setup, and live mp3/video/video720, playlist, invalid-URL and the originally reported 4bMOTTJqGgM downloads all succeed with `mweb` + bgutil script PO tokens; only nits remain. |
+| Files Changed | .ai/TASKS.md, .ai/REVIEW.md, .ai/HANDOFF.md |
+| Verdict | PASS_WITH_NOTES |
+| Blocking Findings | none |
+| Next Role | implement |
+
+---
+
+### T-008 — implement — 2026-12-29T13:11:08Z
+
+| Field | Value |
+|-------|-------|
+| Agent | codex |
+| Summary | Finalized the approved PO-token download fix and included the review artifacts in the single task commit; marked T-008 done. |
+| Files Changed | Dockerfile, requirements.txt, app.py, README.md, ROADMAP.md, .ai/PLAN.md, .ai/REVIEW.md, .ai/TASKS.md, .ai/HANDOFF.md |
+| Validation | PASS: `PYTHONPYCACHEPREFIX=/tmp/yt-dl-final-pycache python3 -m py_compile app.py`, `docker build -t yt-dl .`, `git diff HEAD --check`; existing review round 2 passed with no required fixes. Live downloads were not repeated during finalization. |
+| Commit | Final task commit containing this entry supersedes reviewed WIP `0d932be fix(downloads): restore YouTube downloads with mobile web PO tokens`; resolve its hash with `git log -1 --format=%H -- .ai/HANDOFF.md`. |
+| Next Role | none |
+
+---

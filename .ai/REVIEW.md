@@ -270,3 +270,75 @@ No blocker, major, minor, or nit findings.
 
 **Risks:**
 - Direct live confirmation that a real >720p YouTube source gets *downscaled* to exactly 720p (rather than just "the selector logic caps correctly," which was verified against synthetic data) was not obtainable in this environment: every real video URL tried during this review only exposed up to 360p via the available player clients, due to YouTube's current SABR-only-streaming rollout affecting `https`-protocol adaptive formats broadly (unrelated to this task's code). This is an environmental/platform limitation at review time, not a defect in the implementation — the format-selector logic itself was verified correct against the installed yt-dlp's real selection engine. Re-running the live ">720p → capped to 720p" check opportunistically (e.g. against a video/client combination that regains higher-resolution `https` formats as YouTube's rollout evolves) would close this residual gap, but is not a required fix.
+
+## Task: T-008
+
+### Review Round 1
+
+Status: **complete**
+
+Reviewed: 2026-12-29
+
+#### Findings
+- **major** — `app.py` (~line 326, `extractor_args["youtube"]["player_client"]`): the acceptance criterion "a previously failing video now downloads successfully" is not met. With the bgutil script provider active, all three modes (mp3/video/video720) still fail: `4bMOTTJqGgM` -> `Requested format is not available`; `jNQXAC9IVRw` -> `This video is DRM protected`. The `android`/`ios`/`tv` clients are SABR-skipped or DRM-flagged, and the `web` client yields no formats. Required fix: yes.
+- **minor** — Dockerfile/plugin install: container logs show `AssertionError: PoTokenProvider BgUtilHTTP/BgUtilScriptNode already registered` and `Error while importing module 'yt_dlp_plugins.extractor.getpot_bgutil_*'` (3x each). The provider is registered twice, but the script provider still runs and generates a token. Required fix: no (investigate, e.g. duplicate plugin path).
+- **nit** — README claims PO tokens do not help with SABR-only streams; accurate for the current client order, but see the mweb result below, which suggests the client order is what needs changing.
+
+#### Verification
+##### Steps
+- `python3 -m py_compile app.py` passed. `docker build -t yt-dl .` passed. Container: Deno 2.9.10 present, provider files present under `/opt/bgutil-ytdlp-pot-provider/server`.
+- Drove the job API (`POST /download`, poll `/progress/{id}`) for 4bMOTTJqGgM and jNQXAC9IVRw in mp3, video and video720: all 6 jobs ended in `error`, none delivered a file.
+- Invalid URL -> HTTP 400 with clean JSON message; server stayed responsive.
+- Logs show `[pot:bgutil:script-deno] Generating a gvs PO Token for web client via bgutil script`, so the provider integration works mechanically.
+- Control: the same yt-dlp command with `--no-plugin-dirs` and the same player_client list fails identically (DRM protected), so the plugin does not regress anything, but it does not fix the failure either.
+- Probe of other clients in the container with POT script configured: `web` and `web_safari` -> `No video formats found`; `mweb` and `default,mweb` -> formats listed (https 240p mp4 and audio-only m4a/webm) for jNQXAC9IVRw.
+##### Findings
+- Integration (build, deps, extractor_args, README) matches PLAN, but the primary acceptance criterion fails live.
+##### Risks
+- The failure is driven by YouTube's SABR/DRM rollout and may vary by session/IP; results are from one environment. Adding `mweb` to `player_client` looks like a viable fix, but I did not make or test the app change (reviewers do not modify code); it needs a full download test.
+
+#### Open Questions
+- Should `mweb` be added/prioritized in `player_client` (the plan said to revisit the order only if live testing warranted it; it does)?
+
+#### Verdict
+`FAIL`
+
+Required fixes:
+1. Make at least one video download succeed end to end (mp3, video, video720) with progress and correct filename, e.g. by adding `mweb` to `player_client` and re-verifying, then update README.
+
+### Review Round 2
+
+Status: **complete**
+
+Reviewed: 2026-12-29 (commit `0d932be`)
+
+#### Findings
+- **nit** — `README.md` / logs: yt-dlp logs `[pot:bgutil:http] Error reaching GET http://127.0.0.1:4416/ping ... This is expected if you are using the script method.` on each download. Harmless (the HTTP provider probe fails, the script provider takes over), but could be mentioned in the README to avoid confusion. Required fix: no.
+- **nit** — `requirements.txt`/`Dockerfile`: the plugin version is pinned in two places (`pip` pin and the tarball URL, both `2.0.2`). They must be bumped together. Required fix: no.
+- Round 1 major finding resolved: adding `mweb` first in `player_client` restores downloads. Round 1 minor (duplicate provider registration) was not reproduced; no `already registered` errors in logs.
+
+No blocker or major findings.
+
+#### Verification
+##### Steps
+- Re-read PLAN/TASKS/REVIEW; diffed `Dockerfile`, `requirements.txt`, `app.py`, `README.md` against the plan. Matches, plus the `mweb` rework.
+- `python3 -m py_compile app.py` passed. `docker build` passed.
+- Container: `deno 2.9.10` present; `/opt/bgutil-ytdlp-pot-provider/server` populated; `GET /` 200 with MP3 / Video / Video 720p buttons.
+- Live job flow (`POST /download` → poll `/progress` → `GET /download/{id}/file`) in the built image:
+  - `jNQXAC9IVRw` mp3, video, video720: all `finished`, progress reached 100% with bytes/speed, valid MP3 / MP4, filename `Me at the zoo.mp3|mp4`.
+  - Playlist-context URL (`&list=RDMM...`) mp3: finished; log shows `Downloading just the video ... because of --no-playlist`.
+  - Originally reported `4bMOTTJqGgM` mp3: finished (210 MB), correctly sanitized title filename, valid MP3. The original failing case now succeeds.
+  - Invalid URL (`notaurl`) → HTTP 400; non-existent URL → job `error` with message; server stayed responsive (`GET /` 200).
+- Logs: `[pot:bgutil:script-deno] Generating a gvs PO Token for mweb client via bgutil script` and `[jsc:deno]` solver in use; partial SABR/TV-DRM format-skipping warnings appear but do not block extraction; no tracebacks.
+- Cleaned up the test container, image, and downloaded files.
+##### Findings
+- All acceptance criteria hold: build OK, Deno + provider present, previously failing video downloads, SABR warning no longer blocks, prior behaviors (playlist, progress, filename, Deno, 720p mode) intact, invalid URL path clean, py_compile passes.
+##### Risks
+- Real >720p cap not live-verified: the sources reachable here only exposed 240p (the T-007 environmental limitation); selector logic was verified in T-007.
+- Fix depends on YouTube's current SABR/DRM behavior and network access to YouTube/GitHub; may need retuning of `player_client` later (documented in README).
+- Resolution of video outputs not probed (no ffprobe on host); implementer reported 240p fallback.
+
+#### Verdict
+`PASS_WITH_NOTES`
+
+Required fixes: none.
